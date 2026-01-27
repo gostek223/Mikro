@@ -43,10 +43,15 @@
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
+I2C_HandleTypeDef hi2c1;
+
+TIM_HandleTypeDef htim3;
+
 UART_HandleTypeDef huart2;
 
 /* USER CODE BEGIN PV */
-
+//WIELKOSC BUFORA KOLOWEGO
+#define BUFFER_SIZE 1000
 //ADRES MIKROPROCESORA
 #define STM_ADD 0xAD
 
@@ -93,11 +98,12 @@ volatile uint8_t trigger_measurement=0;
 
 //MASZYNA STANOW I2C
 typedef enum{
-		I2C_IDLE,           // Nic nie robi
-	    I2C_MEASURING,      // Pobiera pomiary cykliczne
-	    I2C_READING_ID,     // Pobiera ID (komenda A2)
-	    I2C_READING_CONFIG, // Pobiera Config (komenda A1)
-	    I2C_INITIALIZING    // Pobiera kalibrację przy starcie
+		I2C_IDLE,           //STAN BEZCZYNNOSCI
+	    I2C_MEASURING,      //STAN ODBIORU TEMP/CIS
+	    I2C_READING_ID,     //STAN ODBIORU ID
+	    I2C_READING_CONFIG, //STAN ODBIORU KONFIGURACJI
+	    I2C_INITIALIZING,    //STAN KALIBRACJI SYSTEMU
+		I2C_WRITING //STAN WYSYLANIA KOMENDY PO I2C
 } I2C_Task_t;
 
 //POZYCJA STARTOWA MASZYNY
@@ -123,7 +129,7 @@ int16_t  dig_P2, dig_P3, dig_P4, dig_P5, dig_P6, dig_P7, dig_P8, dig_P9;
 int32_t t_fine;
 
 
-#define USART_TXBUF_LEN 1512
+#define USART_TXBUF_LEN 4096
 #define USART_RXBUF_LEN 518
 uint8_t USART_TxBuf[USART_TXBUF_LEN];
 uint8_t USART_RxBuf[USART_RXBUF_LEN];
@@ -137,21 +143,21 @@ __IO int USART_RX_Busy=0;
 typedef enum {
     ERR_NONE = 0x00,               // Brak błędu
 
-    // --- Błędy Wartości Parametrów (C0 - C9) ---
+    //Błędy Wartości Parametrów (C0 - C9)
     ERR_PARAM_VAL_A0 = 0xC0,       // Nieprawidłowa wartość dla A0
     ERR_PARAM_VAL_A4 = 0xC4,       // Nieprawidłowa wartość dla A4
     ERR_PARAM_VAL_A7 = 0xC7,       // Nieprawidłowa wartość dla A7
     ERR_PARAM_VAL_C9 = 0xC9,       // Nieprawidłowa wartość dla C9
 	ERR_PARAM_VAL_CA = 0xCA,
 
-    // --- Błędy Ilości Parametrów (D0 - D9) ---
+    //Błędy Ilości Parametrów (D0 - D9)
     ERR_PARAM_COUNT_A0 = 0xD0,     // Zła ilość parametrów dla A0
     ERR_PARAM_COUNT_A4 = 0xD4,     // Zła ilość parametrów dla A4
     ERR_PARAM_COUNT_A7 = 0xD7,     // Zła ilość parametrów dla A7
     ERR_PARAM_COUNT_D9 = 0xD9,     // Zła ilość parametrów dla D9
 	ERR_PARAM_COUNT_DA = 0xDA,
 
-    // --- Błędy Systemowe i Komunikacyjne ---
+    //Błędy Systemowe i Komunikacyjne
     ERR_CRC_FAIL     = 0xD1,       // Błąd sumy kontrolnej CRC
     ERR_SENSOR_FAIL  = 0xD2,       // Błąd komunikacyjny czujnika
     ERR_UNKNOWN_CMD  = 0xFA,       // Nieznana komenda
@@ -165,6 +171,8 @@ typedef enum {
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_USART2_UART_Init(void);
+static void MX_I2C1_Init(void);
+static void MX_TIM3_Init(void);
 /* USER CODE BEGIN PFP */
 uint8_t Parse_Raw_Frame(uint16_t length);
 int8_t ASCII2Hex(char c);
@@ -215,7 +223,7 @@ uint8_t ret;
 }//USART_getline
 
 void USART_fsend(char* format,...){
-char tmp_rs[128];
+char tmp_rs[512];
 int i;
 __IO int idx;
 va_list arglist;
@@ -299,6 +307,8 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_USART2_UART_Init();
+  MX_I2C1_Init();
+  MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
 
   //INICJALIZACJA TIMERA
@@ -348,6 +358,7 @@ int main(void)
 	          // JEŚLI OTRZYMANY ZNAK TO "ETX" (END OF TEXT) - OZNACZA TO KONIEC RAMKI
 	          if(znak == ETX)
 	          {
+	        	  //TODO sprawdzac po wykryciu znakow czy odpowiednia dlugosc
 	              // SPRAWDZAMY, CZY RAMKA ZAWIERA JAKIEKOLWIEK DANE (CZY NIE JEST PUSTA)
 	              if(raw_idx > 0)
 	              {
@@ -380,7 +391,7 @@ int main(void)
 	          else
 	          {
 	              // JEŚLI TO NIE JEST KONIEC RAMKI (ETX), TRAKTUJEMY ZNAK JAKO DANE
-
+	        	  //TODO SPRAWDZAC JAK IDX SIE ZMIENNI
 	              // ZABEZPIECZENIE PRZED PRZEPEŁNIENIEM BUFORA (BUFFER OVERFLOW)
 	              if(raw_idx < RAW_BUF_LEN)
 	              {
@@ -450,6 +461,85 @@ void SystemClock_Config(void)
   {
     Error_Handler();
   }
+}
+
+/**
+  * @brief I2C1 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_I2C1_Init(void)
+{
+
+  /* USER CODE BEGIN I2C1_Init 0 */
+
+  /* USER CODE END I2C1_Init 0 */
+
+  /* USER CODE BEGIN I2C1_Init 1 */
+
+  /* USER CODE END I2C1_Init 1 */
+  hi2c1.Instance = I2C1;
+  hi2c1.Init.ClockSpeed = 100000;
+  hi2c1.Init.DutyCycle = I2C_DUTYCYCLE_2;
+  hi2c1.Init.OwnAddress1 = 0;
+  hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+  hi2c1.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+  hi2c1.Init.OwnAddress2 = 0;
+  hi2c1.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+  hi2c1.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+  if (HAL_I2C_Init(&hi2c1) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN I2C1_Init 2 */
+
+  /* USER CODE END I2C1_Init 2 */
+
+}
+
+/**
+  * @brief TIM3 Initialization Function
+  * @param None
+  * @retval None
+  */
+static void MX_TIM3_Init(void)
+{
+
+  /* USER CODE BEGIN TIM3_Init 0 */
+
+  /* USER CODE END TIM3_Init 0 */
+
+  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
+  TIM_MasterConfigTypeDef sMasterConfig = {0};
+
+  /* USER CODE BEGIN TIM3_Init 1 */
+
+  /* USER CODE END TIM3_Init 1 */
+  htim3.Instance = TIM3;
+  htim3.Init.Prescaler = 83;
+  htim3.Init.CounterMode = TIM_COUNTERMODE_UP;
+  htim3.Init.Period = 999;
+  htim3.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
+  htim3.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_DISABLE;
+  if (HAL_TIM_Base_Init(&htim3) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
+  if (HAL_TIM_ConfigClockSource(&htim3, &sClockSourceConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
+  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
+  if (HAL_TIMEx_MasterConfigSynchronization(&htim3, &sMasterConfig) != HAL_OK)
+  {
+    Error_Handler();
+  }
+  /* USER CODE BEGIN TIM3_Init 2 */
+
+  /* USER CODE END TIM3_Init 2 */
+
 }
 
 /**
@@ -526,17 +616,36 @@ static void MX_GPIO_Init(void)
 
 /* USER CODE BEGIN 4 */
 void BMP280_WriteReg(uint8_t reg, uint8_t value) {
-    HAL_I2C_Mem_Write(&hi2c1, (0x76 << 1), reg, I2C_MEMADD_SIZE_8BIT, &value, 1, 100);
+	//SPRAWDZAM CZY SPRZETOWO ORAZ LOGICZNIE I2C JEST GOTOWE
+	if(HAL_I2C_GetState(&hi2c1)!=HAL_I2C_STATE_READY){
+		Send_Error(ERR_SENSOR_FAIL);
+		return;
+	}
+	//WRZUCENIE DANYCH DO GLOBALNEGO BUFORA
+	i2c_temp_buffer[0]=value;
+	current_i2c_task = I2C_WRITING;
+	if(HAL_I2C_Mem_Write_IT(&hi2c1, (0x76<<1), reg, I2C_MEMADD_SIZE_8BIT, i2c_temp_buffer, 1)!=HAL_OK){
+		current_i2c_task = I2C_IDLE;
+		Send_Error(ERR_SENSOR_FAIL)
+	}
 }
 
-// Funkcja startująca pobieranie kalibracji (wywoływana raz w main)
+//FUNKCJA POBIERAJACA KALIBRACJE
 void BMP280_Start_Calibration_Read(void) {
     current_i2c_task = I2C_INITIALIZING;
     HAL_I2C_Mem_Read_IT(&hi2c1, (0x76 << 1), 0x88, I2C_MEMADD_SIZE_8BIT, i2c_temp_buffer, 24);
 }
-
-// --- CALLBACK I2C (SERCE SYSTEMU) ---
+void HAL_I2C_MemTxCpltCallback(I2C_HandleTypeDef *hi2c){
+	if(hi2c->Instance==I2C1){
+		if(current_i2c_task == I2C_WRITING){
+			current_i2c_task=I2C_IDLE;
+		}
+	}
+}
+//CALLBACK ODBIORU PO I2C
 void HAL_I2C_MemRxCpltCallback(I2C_HandleTypeDef *hi2c) {
+	//WYCIAGANIE WARTOSCI INSTANCE ZE WSKAZNIKA ABY DOWIEDZIEC SIE CZY CALLBACK
+	//ZOSTAL WYWOLANY PRZEZ ODPOWIEDNI INTERFEJS I2C
     if (hi2c->Instance == I2C1) {
         switch(current_i2c_task) {
 
@@ -554,6 +663,7 @@ void HAL_I2C_MemRxCpltCallback(I2C_HandleTypeDef *hi2c) {
                 dig_P7 = (i2c_temp_buffer[19] << 8) | i2c_temp_buffer[18];
                 dig_P8 = (i2c_temp_buffer[21] << 8) | i2c_temp_buffer[20];
                 dig_P9 = (i2c_temp_buffer[23] << 8) | i2c_temp_buffer[22];
+                //PO ODEBRANIU DANYCH STAN SPOCZYNKU
                 current_i2c_task = I2C_IDLE;
                 break;
 
@@ -589,8 +699,8 @@ void HAL_I2C_MemRxCpltCallback(I2C_HandleTypeDef *hi2c) {
 
                 //ZAPIS DO BUFORA KOLOWEGO
                 //RZUTOWANIE NA 16BITOWEGO INTA ZGODNIE ZE STRUKTURA
-                circular_buffer[buffer_head].temp_val = (int16_t)T;
-                circular_buffer[buffer_head].press_val = p;
+                archival[buffer_head].temp = (int16_t)T;
+                archival[buffer_head].press = p;
 
                 buffer_head++;
                 if (buffer_head >= BUFFER_SIZE) buffer_head = 0;
@@ -599,14 +709,14 @@ void HAL_I2C_MemRxCpltCallback(I2C_HandleTypeDef *hi2c) {
                 break;
             }
 
-            // C. Odebrano ID (Komenda A2)
+            //ODBIOR ID
             case I2C_READING_ID: {
                 uint8_t resp = i2c_temp_buffer[0];
                 Send_Frame(0xB2, &resp, 1);
                 current_i2c_task = I2C_IDLE;
                 break;
             }
-            // D. Odebrano Config (Komenda A1)
+            //ODBIOR KONFIGURACJI
             case I2C_READING_CONFIG: {
                 uint8_t r = i2c_temp_buffer[0];
                 uint8_t resp[3] = {(r >> 5) & 7, (r >> 2) & 7, r & 3};
@@ -637,47 +747,25 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
 void Send_Frame(uint8_t cmd, uint8_t* data, uint16_t len)
 {
 	uint8_t temp_bin[256];
-	    uint8_t idx = 0;
+	uint8_t b_idx = 0;
+	char data_hex[500]="";
 
-	    temp_bin[idx++] = STM_ADD; // Nadawca (JA, czyli STM)
-	    temp_bin[idx++] = 0x01;    // Odbiorca (PC - adres przykładowy)
-	    temp_bin[idx++] = cmd;     // Komenda
-
-	    for(int i=0; i<len; i++) {
-	        temp_bin[idx++] = data[i];
-	    }
-
-	    // 2. Liczymy CRC z części binarnej
-	    uint16_t crc = Calculate_CRC(temp_bin, idx);
-
-	    // 3. Konwersja na ASCII-HEX i wysyłka
-	    // Format: STX + HEX(...) + CRC + ETX
-	    char tx_str[512]; // Bufor wyjściowy UART
-	    int str_idx = 0;
-
-	    // Wstawiamy STX
-	    tx_str[str_idx++] = STX;
-
-	    // Konwertujemy nagłówek i dane na HEX string (sprintf to najprostsza metoda)
-	    // %02X zamienia liczbę na 2 znaki HEX (np. 10 -> "0A")
-	    str_idx += sprintf(&tx_str[str_idx], "%02X%02X%02X", STM_ADD, 0x01, cmd);
-
-	    for(int i=0; i<len; i++) {
-	        str_idx += sprintf(&tx_str[str_idx], "%02X", data[i]);
-	    }
-
-	    // Dodajemy CRC i ETX
-	    str_idx += sprintf(&tx_str[str_idx], "%04X%c", crc, ETX);
-
-	    // 4. Wysyłamy fizycznie przez UART (Nieblokująco/IT lub blokująco jeśli wolisz pewność)
-	    HAL_UART_Transmit_IT(&huart2, (uint8_t*)tx_str, str_idx);
+	temp_bin[b_idx++]=STM_ADD;
+	temp_bin[b_idx++]=0x01;
+	temp_bin[b_idx++]=cmd;
+	for(int i=0; i<len; i++){
+		temp_bin[b_idx++]=data[i];
+		sprintf(&data_hex[i*2],"%02X", data[i]);
+	}
+	uint16_t crc = Calculate_CRC(temp_bin, b_idx);
+	USART_fsend("%c%02X%02X%02X%s%04X%c", STX, STM_ADD, 0x01, cmd, data_hex, crc, ETX);
 }
 //TODO
 void Execute_Command(uint8_t cmd, uint8_t* params, uint16_t len)
 {
 	uint8_t response_buf[16];
 	    // Oblicz indeks ostatniego wpisu
-	    uint16_t last_idx = (buffer_head - 1 + BUFFER_SIZE) % BUFFER_SIZE;
+	    uint16_t last_idx = (buffer_head - 1 + ARCH_SIZE) % ARCH_SIZE;
 
 	    switch(cmd)
 	    {
@@ -685,11 +773,13 @@ void Execute_Command(uint8_t cmd, uint8_t* params, uint16_t len)
 	        case 0xA0:
 	            if(len != 3)
 	            {
-	            	Send_Error(ERR_PARAM_COUNT_A0); return; }
+	            	Send_Error(ERR_PARAM_COUNT_A0);
+	            	return;
 	            }
 	            if(params[0] > 7 || params[1] > 7 || params[2] > 3)
 	            {
-	            	Send_Error(ERR_PARAM_VAL_A0); return;
+	            	Send_Error(ERR_PARAM_VAL_A0);
+	            	return;
 	            }
 	            BMP280_WriteReg(0xF4, (params[0] << 5) | (params[1] << 2) | params[2]);
 	            break;
@@ -737,7 +827,7 @@ void Execute_Command(uint8_t cmd, uint8_t* params, uint16_t len)
 	        // --- A5: Temperatura (Z BUFORA - int16_t) ---
 	        case 0xA5:
 	        {
-	            int16_t t = circular_buffer[last_idx].temp_val; // Pobieramy int16
+	            int16_t t = archival[last_idx].temp; // Pobieramy int16
 	            response_buf[0] = (t >> 8) & 0xFF;
 	            response_buf[1] = (t) & 0xFF;
 	            Send_Frame(0xB5, response_buf, 2);
@@ -747,7 +837,7 @@ void Execute_Command(uint8_t cmd, uint8_t* params, uint16_t len)
 
 	        case 0xA6:
 	        {
-	            uint32_t p = circular_buffer[last_idx].press_val;
+	            uint32_t p = archival[last_idx].press;
 	            response_buf[0] = (p >> 16) & 0xFF;
 	            response_buf[1] = (p >> 8) & 0xFF;
 	            response_buf[2] = (p) & 0xFF;
@@ -781,86 +871,84 @@ void Execute_Command(uint8_t cmd, uint8_t* params, uint16_t len)
 	             response_buf[3] = (measurement_interval) & 0xFF;
 	             Send_Frame(0xB8, response_buf, 4);
 	             break;
-
+	             //ARCHIWUM TEMP
 	        case 0xA9:
 	                {
-	                    // Oczekujemy 3 parametrów po 2 bajty: Start, Koniec, Krok (razem 6 bajtów)
-	                    if(len != 6)
-	                    {
-	                    	Send_Error(ERR_PARAM_COUNT_D9);
-	                    	return;
-	                    }
+	                	//SPRAWDZANIE CZY N JEST LICZBA 16BIT
+	                	if(len != 2) { Send_Error(ERR_PARAM_COUNT_D9); return; }
+	                	//LACZENIE W JEDNA WARTOSC
+	                	    uint16_t n = (params[0] << 8) | params[1];
+	                	    //SPRAWDZENIE CZY UZYTKOWNIK NIE PODAL ZLEGO PARAMETRU
+	                	    if(n > ARCH_SIZE || n == 0) {
+	                	        Send_Error(ERR_PARAM_VAL_C9);
+	                	        return;
+	                	    }
+	                	    //LICZNIK WYSLANYCH
+	                	    uint16_t count = 0;
+	                	    //BUFOR POMOCNICZY
+	                	    uint8_t pack[240];
 
-	                    uint16_t start_idx = (params[0] << 8) | params[1];
-	                    uint16_t end_idx   = (params[2] << 8) | params[3];
-	                    uint16_t step      = (params[4] << 8) | params[5];
+	                	    while(count < n) {
+	                	        uint16_t p_ptr = 0;
+	                	        uint8_t in_frame = 0;
+	                	        //SPRAWDZANIE WYSLANIA ORAZ LIMITU REKORDOW NA JEDNA RAMKE
+	                	        while(count < n && in_frame < 60) {
+	                	        	//WSKAZNIK Z ZAWIJANIEM
+	                	            uint16_t idx = (buffer_head - 1 - count + ARCH_SIZE) % ARCH_SIZE;
+	                	            //UMIESZCZANIE INDEKSU W RAMCE
+	                	            pack[p_ptr++] = (idx >> 8) & 0xFF;
+	                	            pack[p_ptr++] = (idx) & 0xFF;
+	                	            //UMIESZCZANIE POMIARU W RAMCE
+	                	            int16_t t = archival[idx].temp;
+	                	            pack[p_ptr++] = (t >> 8) & 0xFF;
+	                	            pack[p_ptr++] = (t) & 0xFF;
+	                	            //AKTUALIZACJA LICZNIKOW
+	                	            count++;
+	                	            in_frame++;
+	                	        }
+	                	        Send_Frame(0xF1, pack, p_ptr);
 
-	                    // Walidacja zakresów
-	                    if(start_idx >= ARCH_SIZE || end_idx >= ARCH_SIZE || start_idx > end_idx) {
-	                        Send_Error(ERR_PARAM_VAL_C9); return;
-	                    }
-	                    if(step == 0) step = 1;
-
-	                    // Bufor na odpowiedź (dla archiwum może być duży!)
-	                    static uint8_t arch_resp[512];
-	                    uint16_t r_len = 0;
-
-	                    for(uint16_t i = start_idx; i <= end_idx; i += step)
-	                    {
-	                        // Zabezpieczenie przed przepełnieniem bufora wyjściowego
-	                        if(r_len + 4 > 250) break;
-
-	                        // Dodajemy numer indeksu (2 bajty)
-	                        arch_resp[r_len++] = (i >> 8) & 0xFF;
-	                        arch_resp[r_len++] = (i) & 0xFF;
-
-	                        // Dodajemy wartość temperatury (2 bajty)
-	                        int16_t val = archival[i].temp;
-	                        arch_resp[r_len++] = (val >> 8) & 0xFF;
-	                        arch_resp[r_len++] = (val) & 0xFF;
-	                    }
-	                    Send_Frame(0xF1, arch_resp, r_len); // F1 to kod odpowiedzi archiwum temp
-	                    break;
+	                	    }
+	                	    break;
 	                }
 
-	                // --- AA: Archiwum Ciśnienia (uint32) ---
+	                //ARCHIWUM PRESS
 	                case 0xAA:
 	                {
-	                    if(len != 6)
-	                    {
-	                    	Send_Error(ERR_PARAM_COUNT_DA);
-	                    	return;
-	                    }
+	                	if(len != 2) { Send_Error(ERR_PARAM_COUNT_DA); return; }
 
-	                    uint16_t start_idx = (params[0] << 8) | params[1];
-	                    uint16_t end_idx   = (params[2] << 8) | params[3];
-	                    uint16_t step      = (params[4] << 8) | params[5];
+	                	    uint16_t n_to_send = (params[0] << 8) | params[1];
 
-	                    if(start_idx >= ARCH_SIZE || end_idx >= ARCH_SIZE || start_idx > end_idx) {
-	                        Send_Error(ERR_PARAM_VAL_CA); return;
-	                    }
-	                    if(step == 0) step = 1;
+	                	    if(n_to_send > ARCH_SIZE || n_to_send == 0) {
+	                	        Send_Error(ERR_PARAM_VAL_CA);
+	                	        return;
+	                	    }
 
-	                    static uint8_t arch_resp[512];
-	                    uint16_t r_len = 0;
+	                	    uint16_t sent_count = 0;
+	                	    uint8_t pack[240];
 
-	                    for(uint16_t i = start_idx; i <= end_idx; i += step)
-	                    {
-	                        if(r_len + 5 > 250) break;
+	                	    while(sent_count < n_to_send) {
+	                	        uint16_t p_ptr = 0;
+	                	        uint8_t in_frame = 0;
 
-	                        // Indeks (2 bajty)
-	                        arch_resp[r_len++] = (i >> 8) & 0xFF;
-	                        arch_resp[r_len++] = (i) & 0xFF;
+	                	        while(sent_count < n_to_send && in_frame < 48) {
+	                	            uint16_t curr_idx = (buffer_head - 1 - sent_count + ARCH_SIZE) % ARCH_SIZE;
 
-	                        // Ciśnienie (3 bajty - uint24 wystarczy na Pascal)
-	                        uint32_t val = archival[i].press;
-	                        arch_resp[r_len++] = (val >> 16) & 0xFF;
-	                        arch_resp[r_len++] = (val >> 8) & 0xFF;
-	                        arch_resp[r_len++] = (val) & 0xFF;
-	                    }
-	                    Send_Frame(0xF2, arch_resp, r_len); // F2 to kod odpowiedzi archiwum cisnienia
-	                    break;
+	                	            pack[p_ptr++] = (curr_idx >> 8) & 0xFF;
+	                	            pack[p_ptr++] = (curr_idx) & 0xFF;
+	                	            uint32_t p = archival[curr_idx].press;
+	                	            pack[p_ptr++] = (p >> 16) & 0xFF;
+	                	            pack[p_ptr++] = (p >> 8) & 0xFF;
+	                	            pack[p_ptr++] = (p) & 0xFF;
 
+	                	            sent_count++;
+	                	            in_frame++;
+	                	        }
+	                	        Send_Frame(0xF2, pack, p_ptr);
+
+	                	    }
+	                	    break;
+	                }
 	        default: Send_Error(ERR_UNKNOWN_CMD); break;
 	    }
 }
@@ -998,7 +1086,8 @@ void Error_Handler(void)
 
   /* USER CODE END Error_Handler_Debug */
 }
-#ifdef USE_FULL_ASSERT
+
+#ifdef  USE_FULL_ASSERT
 /**
   * @brief  Reports the name of the source file and the source line number
   *         where the assert_param error has occurred.
