@@ -25,6 +25,7 @@
 #include<stdlib.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <stdbool.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -72,7 +73,7 @@ State aktualny_stan = WAIT_FOR_STX;
 //MAKSYMALNA DLUGOSC RAMKI W ZNAKACH ASCII(surowe znaki przed konwersja ascii-hex)
 #define RAW_BUF_LEN 518
 
-
+#define RAW_BUF_MIN 10
 //BUFOR NA ZNAKI ASCII
 char raw_buf[RAW_BUF_LEN];
 
@@ -84,6 +85,9 @@ uint16_t raw_idx=0;
 
 uint8_t decoded_data[HEX_BUF_LEN];
 
+//FLAGA POMOCNICZA DO CALLBACKU ABY NIE OBCIAZAC FUNKCJI CALLBACKOWEJ
+volatile bool new_BMP280_data_ready = false;
+
 //DLUGOSC BUFORA ARCHIWALNEGO
 #define ARCH_SIZE 1000
 
@@ -94,7 +98,7 @@ volatile uint32_t measurement_interval = 1000;
 volatile uint32_t ms_counter = 0;
 
 //FLAGA POMIAROWA
-volatile uint8_t trigger_measurement=0;
+volatile bool trigger_measurement=false;
 
 //MASZYNA STANOW I2C
 typedef enum{
@@ -108,9 +112,9 @@ typedef enum{
 
 //POZYCJA STARTOWA MASZYNY
 volatile I2C_Task_t current_i2c_task = I2C_INITIALIZING;
-// Bufor pomocniczy na dane I2C (max 24 bajty kalibracji)
+//BUFOR DO TYMCZASOWEGO PRZECHOWYWANIA DANYCH Z CZUJNIKA(24 bajty bo 12 dig kazdy po 2 bajty)
 uint8_t i2c_temp_buffer[24];
-// Bufor na surowe dane P/T (0xF7-0xFC)
+//BUFOR NA SUROWE DANE POMIAROWE
 uint8_t raw_sensor_data[6];
 //STRUKTURA WYKORZYSTYWANA W BUFORZE KOLOWYM
 typedef struct{
@@ -323,9 +327,10 @@ int main(void)
   HAL_UART_Receive_IT(&huart2,&USART_RxBuf[0],1);
   while (1)
   {
-	  if(trigger_measurement==1){
+	  //SPRAWDZANIE FLAGI POMIAROWEJ
+	  if(trigger_measurement==true){
 		  //ZMIANA STANU FLAGI
-		  trigger_measurement=0;
+		  trigger_measurement=false;
 		  //SPRAWDZENIE CZY I2C JEST WOLNE
 		  if(HAL_I2C_GetState(&hi2c1)==HAL_I2C_STATE_READY && current_i2c_task==I2C_IDLE){
 			  //ZMIANA STANU ABY UNIKNAC KONFLIKTU
@@ -358,9 +363,8 @@ int main(void)
 	          // JEŚLI OTRZYMANY ZNAK TO "ETX" (END OF TEXT) - OZNACZA TO KONIEC RAMKI
 	          if(znak == ETX)
 	          {
-	        	  //TODO sprawdzac po wykryciu znakow czy odpowiednia dlugosc
-	              // SPRAWDZAMY, CZY RAMKA ZAWIERA JAKIEKOLWIEK DANE (CZY NIE JEST PUSTA)
-	              if(raw_idx > 0)
+	              // SPRAWDZAMY CZY RAMKA MA MINIMALNA MOZLIWA DLUGOSC ORAZ CZY SPELNIA ZALOZENIE PARZYSTOSCI ZNAKOW
+	              if(raw_idx >= RAW_BUF_MIN && raw_idx % 2 == 0)
 	              {
 	                  // WYWOŁUJEMY FUNKCJĘ PARSUJĄCĄ, KTÓRA SPRAWDZA ADRESY, CRC I WYKONUJE KOMENDĘ
 	                  uint8_t status = Parse_Raw_Frame(raw_idx);
@@ -371,11 +375,7 @@ int main(void)
 	                      // WYSYŁAMY DO NADAWCY RAMKĘ Z ODPOWIEDNIM KODEM BŁĘDU
 	                      Send_Error(status);
 	                  }
-	                  else
-	                  {
-	                      // SUKCES - KOMENDA POPRAWNA, POTWIERDZAMY DZIAŁANIE (NP. ZMIANA STANU LED)
-	                      //HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
-	                  }
+
 	              }
 	              else
 	              {
@@ -390,25 +390,33 @@ int main(void)
 	          }
 	          else
 	          {
-	              // JEŚLI TO NIE JEST KONIEC RAMKI (ETX), TRAKTUJEMY ZNAK JAKO DANE
-	        	  //TODO SPRAWDZAC JAK IDX SIE ZMIENNI
-	              // ZABEZPIECZENIE PRZED PRZEPEŁNIENIEM BUFORA (BUFFER OVERFLOW)
-	              if(raw_idx < RAW_BUF_LEN)
+	        	  //SPRAWDZAMY CZY IDX PO ZMIANIE SIE BEDZIE MIESCILO W ZAKRESIE
+	              if(raw_idx + 1 <= RAW_BUF_LEN)
 	              {
-	                  // ZAPISUJEMY ZNAK DO BUFORA ROBOCZEGO I PRZESUWAMY WSKAŹNIK
-	                  raw_buf[raw_idx++] = znak;
+	            	  //WPIS DO BUFORA
+	            	  raw_buf[raw_idx]=znak;
+	            	  //INKREMENTACJA
+	            	  raw_idx++;
 	              }
 	              else
 	              {
-	                  // JEŚLI DANYCH JEST ZA DUŻO I NIE PRZYSZEDŁ ETX - ZGŁASZAMY BŁĄD DŁUGOŚCI
-	                  Send_Error(ERR_FRM_LEN);
-	                  // RESETUJEMY MASZYNĘ STANÓW (ODRZUCAMY BŁĘDNĄ RAMKĘ)
-	                  aktualny_stan = WAIT_FOR_STX;
-	                  raw_idx = 0;
+	            	  //JAK DLUGOSC SIE NIE BEDZIE ZGADZAC TO RZUCAMY BLEDEM
+	            	  Send_Error(ERR_FRM_LEN);
+	            	  //USTAWIAMY STAN NA OCZEKIWANIE NA KOLEJNA RAMKE
+	            	  aktualny_stan=WAIT_FOR_STX;
+	            	  //RESETUJEMY INDEKS
+	            	  raw_idx=0;
+
 	              }
 	          }
 	      }
 	  }
+	  if(new_BMP280_data_ready==true){
+		  new_BMP280_data_ready==false;
+		  Process_BMP280_Data();
+	  }
+
+
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
@@ -615,6 +623,44 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+//METODA DO PRZETWARZANIA DANYCH ODEBRANYCH Z CZUJNIKA
+void Process_BMP280_Data(void){
+	//SKLADANIE SUROWYCH DANYCH POMIAROWYCH (PRZED KOMPENSACJA)
+	                int32_t adc_P = (raw_sensor_data[0] << 12) | (raw_sensor_data[1] << 4) | (raw_sensor_data[2] >> 4);
+	                int32_t adc_T = (raw_sensor_data[3] << 12) | (raw_sensor_data[4] << 4) | (raw_sensor_data[5] >> 4);
+
+	                //PROCES KOMPENSACJI TEMPERATURY
+	                int32_t var1, var2, T;
+	                var1 = ((((adc_T >> 3) - ((int32_t)dig_T1 << 1))) * ((int32_t)dig_T2)) >> 11;
+	                var2 = (((((adc_T >> 4) - ((int32_t)dig_T1)) * ((adc_T >> 4) - ((int32_t)dig_T1))) >> 12) * ((int32_t)dig_T3)) >> 14;
+	                t_fine = var1 + var2;
+	                T = (t_fine * 5 + 128) >> 8; // T = temperatura w setnych stopnia (int32)
+
+	                //PROCES KOMPENSACJI CISNIENIA
+	                int32_t p;
+	                var1 = (((int32_t)t_fine) >> 1) - (int32_t)64000;
+	                var2 = (((var1 >> 2) * (var1 >> 2)) >> 11 ) * ((int32_t)dig_P6);
+	                var2 = var2 + ((var1 * ((int32_t)dig_P5)) << 1);
+	                var2 = (var2 >> 2) + (((int32_t)dig_P4) << 16);
+	                var1 = (((dig_P3 * (((var1 >> 2) * (var1 >> 2)) >> 13 )) >> 3) + ((((int32_t)dig_P2) * var1) >> 1)) >> 18;
+	                var1 = ((((32768 + var1)) * ((int32_t)dig_P1)) >> 15);
+	                if (var1 == 0) { p = 0; } else {
+	                    p = (((uint32_t)(((int32_t)1048576) - adc_P) - (var2 >> 12))) * 3125;
+	                    if (p < 0x80000000) { p = (p << 1) / ((uint32_t)var1); } else { p = (p / (uint32_t)var1) * 2; }
+	                    var1 = (((int32_t)dig_P9) * ((int32_t)(((p >> 3) * (p >> 3)) >> 13))) >> 12;
+	                    var2 = (((int32_t)(p >> 2)) * ((int32_t)dig_P8)) >> 13;
+	                    p = (uint32_t)((int32_t)p + ((var1 + var2 + dig_P7) >> 4));
+	                }
+
+	                //ZAPIS DO BUFORA KOLOWEGO
+	                //RZUTOWANIE NA 16BITOWEGO INTA ZGODNIE ZE STRUKTURA
+	                archival[buffer_head].temp = (int16_t)T;
+	                archival[buffer_head].press = p;
+
+	                buffer_head++;
+	                if (buffer_head >= BUFFER_SIZE) buffer_head = 0;
+
+}
 void BMP280_WriteReg(uint8_t reg, uint8_t value) {
 	//SPRAWDZAM CZY SPRZETOWO ORAZ LOGICZNIE I2C JEST GOTOWE
 	if(HAL_I2C_GetState(&hi2c1)!=HAL_I2C_STATE_READY){
@@ -626,7 +672,7 @@ void BMP280_WriteReg(uint8_t reg, uint8_t value) {
 	current_i2c_task = I2C_WRITING;
 	if(HAL_I2C_Mem_Write_IT(&hi2c1, (0x76<<1), reg, I2C_MEMADD_SIZE_8BIT, i2c_temp_buffer, 1)!=HAL_OK){
 		current_i2c_task = I2C_IDLE;
-		Send_Error(ERR_SENSOR_FAIL)
+		Send_Error(ERR_SENSOR_FAIL);
 	}
 }
 
@@ -668,43 +714,13 @@ void HAL_I2C_MemRxCpltCallback(I2C_HandleTypeDef *hi2c) {
                 break;
 
             //PO ODEBRANIU DANYCH TRZEBA JE ZLOZYC W CALOSC
+            /*OBLICZENIA ZOSTALY PRZENIESIONE DO FUNKCJI ZEWNETRZNEJ TAK BY
+           	NIE BLOKOWAC PROCESORA*/
             case I2C_MEASURING:
             {
-                //SKLADANIE SUROWYCH DANYCH POMIAROWYCH (PRZED KOMPENSACJA)
-                int32_t adc_P = (raw_sensor_data[0] << 12) | (raw_sensor_data[1] << 4) | (raw_sensor_data[2] >> 4);
-                int32_t adc_T = (raw_sensor_data[3] << 12) | (raw_sensor_data[4] << 4) | (raw_sensor_data[5] >> 4);
-
-                //PROCES KOMPENSACJI TEMPERATURY
-                int32_t var1, var2, T;
-                var1 = ((((adc_T >> 3) - ((int32_t)dig_T1 << 1))) * ((int32_t)dig_T2)) >> 11;
-                var2 = (((((adc_T >> 4) - ((int32_t)dig_T1)) * ((adc_T >> 4) - ((int32_t)dig_T1))) >> 12) * ((int32_t)dig_T3)) >> 14;
-                t_fine = var1 + var2;
-                T = (t_fine * 5 + 128) >> 8; // T = temperatura w setnych stopnia (int32)
-
-                //PROCES KOMPENSACJI CISNIENIA
-                int32_t p;
-                var1 = (((int32_t)t_fine) >> 1) - (int32_t)64000;
-                var2 = (((var1 >> 2) * (var1 >> 2)) >> 11 ) * ((int32_t)dig_P6);
-                var2 = var2 + ((var1 * ((int32_t)dig_P5)) << 1);
-                var2 = (var2 >> 2) + (((int32_t)dig_P4) << 16);
-                var1 = (((dig_P3 * (((var1 >> 2) * (var1 >> 2)) >> 13 )) >> 3) + ((((int32_t)dig_P2) * var1) >> 1)) >> 18;
-                var1 = ((((32768 + var1)) * ((int32_t)dig_P1)) >> 15);
-                if (var1 == 0) { p = 0; } else {
-                    p = (((uint32_t)(((int32_t)1048576) - adc_P) - (var2 >> 12))) * 3125;
-                    if (p < 0x80000000) { p = (p << 1) / ((uint32_t)var1); } else { p = (p / (uint32_t)var1) * 2; }
-                    var1 = (((int32_t)dig_P9) * ((int32_t)(((p >> 3) * (p >> 3)) >> 13))) >> 12;
-                    var2 = (((int32_t)(p >> 2)) * ((int32_t)dig_P8)) >> 13;
-                    p = (uint32_t)((int32_t)p + ((var1 + var2 + dig_P7) >> 4));
-                }
-
-                //ZAPIS DO BUFORA KOLOWEGO
-                //RZUTOWANIE NA 16BITOWEGO INTA ZGODNIE ZE STRUKTURA
-                archival[buffer_head].temp = (int16_t)T;
-                archival[buffer_head].press = p;
-
-                buffer_head++;
-                if (buffer_head >= BUFFER_SIZE) buffer_head = 0;
-
+            	//ZMIENIAMY FLAGE
+                new_BMP280_data_ready = true;
+                //FLAGA NA STAN BEZCZYNNOSCI
                 current_i2c_task = I2C_IDLE;
                 break;
             }
@@ -739,7 +755,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
         	//RESETUJEMY LICZNIK
             ms_counter = 0;
             //USTAWIENIE FLAGI DLA I2C ABY URUCHOMIL PROCEDURE POMIAROWA
-            trigger_measurement = 1;
+            trigger_measurement = true;
         }
     }
 }
@@ -760,17 +776,18 @@ void Send_Frame(uint8_t cmd, uint8_t* data, uint16_t len)
 	uint16_t crc = Calculate_CRC(temp_bin, b_idx);
 	USART_fsend("%c%02X%02X%02X%s%04X%c", STX, STM_ADD, 0x01, cmd, data_hex, crc, ETX);
 }
-//TODO
+
 void Execute_Command(uint8_t cmd, uint8_t* params, uint16_t len)
 {
 	uint8_t response_buf[16];
-	    // Oblicz indeks ostatniego wpisu
+	    //INDEKS OSTATNIEGO WPISU
 	    uint16_t last_idx = (buffer_head - 1 + ARCH_SIZE) % ARCH_SIZE;
 
 	    switch(cmd)
 	    {
-	        // --- A0: Config Write ---
+	    	//ZMIANA OVERSAMPLING I TRYBU DZIALANIA
 	        case 0xA0:
+
 	            if(len != 3)
 	            {
 	            	Send_Error(ERR_PARAM_COUNT_A0);
@@ -784,7 +801,7 @@ void Execute_Command(uint8_t cmd, uint8_t* params, uint16_t len)
 	            BMP280_WriteReg(0xF4, (params[0] << 5) | (params[1] << 2) | params[2]);
 	            break;
 
-
+	        //SPRAWDZENIE OVERSAMPLING I TRYBU DZIALANIA
 	        case 0xA1:
 	        	//SPRAWDZAM CZY I2C JEST GOTOWE
 	            if(HAL_I2C_GetState(&hi2c1) != HAL_I2C_STATE_READY) {
@@ -797,7 +814,7 @@ void Execute_Command(uint8_t cmd, uint8_t* params, uint16_t len)
 	            HAL_I2C_Mem_Read_IT(&hi2c1, (0x76<<1), 0xF4, 1, i2c_temp_buffer, 1);
 	            break;
 
-
+	        //SPRAWDZENIE STANU CZUJNIKA
 	        case 0xA2:
 	            if(HAL_I2C_GetState(&hi2c1) != HAL_I2C_STATE_READY) {
 	            	Send_Error(ERR_SENSOR_FAIL);
@@ -807,12 +824,12 @@ void Execute_Command(uint8_t cmd, uint8_t* params, uint16_t len)
 	            HAL_I2C_Mem_Read_IT(&hi2c1, (0x76<<1), 0xD0, 1, i2c_temp_buffer, 1);
 	            break;
 
-	        // --- A3: Reset ---
+	        //RESET CZUJNIKA
 	        case 0xA3:
 	        	BMP280_WriteReg(0xE0, 0xB6);
 	        	break;
 
-	        // --- A4: Config Standby ---
+	        //ZMIANA CZASU CZUWANIA ORAZ FILTRU
 	        case 0xA4:
 	            if(len != 2) {
 	            	Send_Error(ERR_PARAM_COUNT_A4);
@@ -824,7 +841,7 @@ void Execute_Command(uint8_t cmd, uint8_t* params, uint16_t len)
 	            BMP280_WriteReg(0xF5, (params[0] << 5) | (params[1] << 2));
 	            break;
 
-	        // --- A5: Temperatura (Z BUFORA - int16_t) ---
+	        //ODCZYT POJEDYNCZEJ TEMPERATURY
 	        case 0xA5:
 	        {
 	            int16_t t = archival[last_idx].temp; // Pobieramy int16
@@ -834,7 +851,7 @@ void Execute_Command(uint8_t cmd, uint8_t* params, uint16_t len)
 	            break;
 	        }
 
-
+	        //ODCZYT POJEDYNCZEGO CISNIENIA
 	        case 0xA6:
 	        {
 	            uint32_t p = archival[last_idx].press;
@@ -845,7 +862,7 @@ void Execute_Command(uint8_t cmd, uint8_t* params, uint16_t len)
 	            break;
 	        }
 
-	        // --- A7: Ustaw interwał ---
+	        //USTAWIANIE INTERWALU
 	        case 0xA7:
 	            if(len != 4)
 	            {
@@ -863,7 +880,7 @@ void Execute_Command(uint8_t cmd, uint8_t* params, uint16_t len)
 	            __enable_irq();
 	            break;
 
-	        // --- A8: Odczytaj interwał ---
+	        //ODCZYTANIE INTERWALU
 	        case 0xA8:
 	             response_buf[0] = (measurement_interval >> 24) & 0xFF;
 	             response_buf[1] = (measurement_interval >> 16) & 0xFF;
@@ -871,7 +888,8 @@ void Execute_Command(uint8_t cmd, uint8_t* params, uint16_t len)
 	             response_buf[3] = (measurement_interval) & 0xFF;
 	             Send_Frame(0xB8, response_buf, 4);
 	             break;
-	             //ARCHIWUM TEMP
+
+	        //ARCHIWUM TEMP
 	        case 0xA9:
 	                {
 	                	//SPRAWDZANIE CZY N JEST LICZBA 16BIT
@@ -952,9 +970,10 @@ void Execute_Command(uint8_t cmd, uint8_t* params, uint16_t len)
 	        default: Send_Error(ERR_UNKNOWN_CMD); break;
 	    }
 }
-//TODO
+
 void Send_Error(uint8_t error_code)
 {
+	//ABY NIE PISAC LOGIKI 2 RAZ, WYKORZYSTALEM FUNKCJE SEND_FRAME
 	Send_Frame(error_code, 0, 0);
 }
 //FUNKCJA OBLICZAJACA SUME KONTROLNA ZGODNA CRC 16 IBM/MODBUS
@@ -1007,11 +1026,7 @@ int8_t ASCII2Hex(char c){
 
 uint8_t Parse_Raw_Frame(uint16_t length)
 {
-	//SPRAWDZENIE PARZYSTOSCI OTRZYMANYCH ZNAKOW
-	if(length % 2 != 0){
-		//EWENTUALNE RZUCENIE BLEDEM O NIEPOPRAWNEJ DLUGOSCI
-		return ERR_FRM_LEN;
-	}
+
 	//ZNACZNIK TABLICY
 	uint16_t byte_idx = 0;
 
@@ -1032,11 +1047,7 @@ uint8_t Parse_Raw_Frame(uint16_t length)
 		//(starszy nibble przesuniety w lewo o 4, mlodszy zostaje na dotychczasowym miejscu)
 		decoded_data[byte_idx++] = (h_val << 4) | l_val;
 	}
-	//JESLI JEST ZBYT MALO DANYCH: 1 bajt nadawcy, 1 odbiorcy, 1 bajt komendy, 2 bajty sumy kontrolnej
-	if (byte_idx < 5){
-		//TO RZUCA BLEDEM INFORMUJACYM O NIEPRAWIDLOWEJ DLUGOSCI ODEBRANEJ RAMKI
-		return ERR_FRM_LEN;
-	}
+
 
 	//ADRES NADAWCY Z OTRZYMANYCH DANYCH
 	uint8_t sender_id = decoded_data[0];
